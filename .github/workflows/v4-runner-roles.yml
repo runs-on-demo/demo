@@ -7,9 +7,13 @@ on:
     branches: ['v4-test/runner-roles*']
 
 jobs:
-  own:
-    runs-on: runs-on=${{ github.run_id }}/runner=v4-roles/env=dev/extras=s3-cache
-    steps: &checks
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [v4-roles, 2cpu-linux-arm64]
+    runs-on: runs-on=${{ github.run_id }}/runner=${{ matrix.runner }}/env=dev/extras=s3-cache
+    steps:
       - name: instance profile and caller
         run: |
           t=$(curl -sS -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)
@@ -26,19 +30,16 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: blob
-          key: v4-runner-roles-${{ github.job }}-${{ github.run_id }}
+          key: v4-runner-roles-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
       - run: mkdir -p blob && head -c 2000000 /dev/urandom > blob/data
       - uses: actions/cache/save@v4
         with:
           path: blob
-          key: v4-runner-roles-${{ github.job }}-${{ github.run_id }}
+          key: v4-runner-roles-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/cache/restore@v4
         id: again
         with:
           path: blob
-          key: v4-runner-roles-${{ github.job }}-${{ github.run_id }}
+          key: v4-runner-roles-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
           lookup-only: true
-      - run: echo "PROOF cache saved and found again: ${{ steps.again.outputs.cache-hit }}"
-  control:
-    runs-on: runs-on=${{ github.run_id }}/runner=2cpu-linux-arm64/env=dev/extras=s3-cache
-    steps: *checks
+      - run: 'echo "PROOF cache saved and found again ${{ steps.again.outputs.cache-hit }}"'
