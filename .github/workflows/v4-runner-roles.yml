@@ -1,0 +1,44 @@
+# v4 proof of a runner's own policies (runners.<name>.policies) on runs-on-v4-dev.
+# v4-roles has runs-on-proof-describe-regions (ec2:DescribeRegions); 2cpu-linux-arm64 has not.
+name: v4 runner roles
+
+on:
+  push:
+    branches: ['v4-test/runner-roles*']
+
+jobs:
+  own:
+    runs-on: runs-on=${{ github.run_id }}/runner=v4-roles/env=dev/extras=s3-cache
+    steps: &checks
+      - name: instance profile and caller
+        run: |
+          t=$(curl -sS -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)
+          echo "PROOF profile $(curl -sS -H "X-aws-ec2-metadata-token: $t" http://169.254.169.254/latest/meta-data/iam/info | jq -r .InstanceProfileArn)"
+          echo "PROOF caller $(aws sts get-caller-identity --query Arn --output text)"
+      - name: the runner's own policy
+        run: |
+          if out=$(aws ec2 describe-regions --region us-east-1 --query 'length(Regions)' --output text 2>&1); then
+            echo "PROOF describe-regions allowed: $out regions"
+          else
+            echo "PROOF describe-regions denied: $(grep -o 'UnauthorizedOperation\|AccessDenied[A-Za-z]*' <<<"$out" | head -1)"
+          fi
+      - id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: blob
+          key: v4-runner-roles-${{ github.job }}-${{ github.run_id }}
+      - run: mkdir -p blob && head -c 2000000 /dev/urandom > blob/data
+      - uses: actions/cache/save@v4
+        with:
+          path: blob
+          key: v4-runner-roles-${{ github.job }}-${{ github.run_id }}
+      - uses: actions/cache/restore@v4
+        id: again
+        with:
+          path: blob
+          key: v4-runner-roles-${{ github.job }}-${{ github.run_id }}
+          lookup-only: true
+      - run: echo "PROOF cache saved and found again: ${{ steps.again.outputs.cache-hit }}"
+  control:
+    runs-on: runs-on=${{ github.run_id }}/runner=2cpu-linux-arm64/env=dev/extras=s3-cache
+    steps: *checks
