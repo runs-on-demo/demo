@@ -1,17 +1,15 @@
-name: RC verify v3.7.1 / long soak wave
+name: RC verify v3.7.1 / soak wave (reusable)
 
-# One wave of a multi-hour soak: a sandbox loop pushes rc-verify/v371/soak-long.txt
-# every few minutes, and each push starts one run. Waves overlap. A wave is 32
-# Flex jobs (env=demo) and 32 Fleet jobs (second line of the file, default
-# dev-crohr) across x64, arm64 and Windows, each lasting 3 to 10 minutes.
-# Linux jobs check out the repository, restore a 64 MiB Magic Cache entry
-# seeded by the wave, install a package and burn CPU.
+# One soak wave, called by rc371-soak-driver.yml once per wave.
 on:
-  push:
-    branches-ignore: [master]
-    paths:
-      - rc-verify/v371/soak-long.txt
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      wave:
+        type: number
+        required: true
+      fleet_env:
+        type: string
+        default: dev-crohr
 
 permissions:
   contents: read
@@ -24,12 +22,9 @@ jobs:
       flex: ${{ steps.p.outputs.flex }}
       fleet: ${{ steps.p.outputs.fleet }}
     steps:
-      - uses: actions/checkout@v5
-        with:
-          sparse-checkout: rc-verify/v371
       - id: p
         run: |
-          env=$(sed -n 2p rc-verify/v371/soak-long.txt | tr -d '[:space:]'); echo "fleet_env=${env:-dev-crohr}" >> "$GITHUB_OUTPUT"
+          echo "fleet_env=${{ inputs.fleet_env }}" >> "$GITHUB_OUTPUT"
           python3 - >> "$GITHUB_OUTPUT" <<'PY'
           import json
           flex_kinds = ["runner=2cpu-linux-x64", "runner=2cpu-linux-arm64", "runner=4cpu-linux-x64",
@@ -45,7 +40,7 @@ jobs:
           PY
 
   flex-seed:
-    runs-on: runs-on=${{ github.run_id }}-seed/runner=2cpu-linux-x64/env=demo
+    runs-on: runs-on=${{ github.run_id }}-w${{ inputs.wave }}-seed/runner=2cpu-linux-x64/env=demo
     steps:
       - run: mkdir -p blob && head -c 67108864 /dev/urandom > blob/data && sha256sum blob/data > blob.sha
       - uses: actions/cache/save@v4
@@ -53,7 +48,7 @@ jobs:
           path: |
             blob
             blob.sha
-          key: rc-soak-long-${{ github.run_id }}
+          key: rc371-soak-${{ github.run_id }}-w${{ inputs.wave }}
 
   fleet-seed:
     needs: plan
@@ -65,7 +60,7 @@ jobs:
           path: |
             blob
             blob.sha
-          key: rc-soak-long-${{ github.run_id }}
+          key: rc371-soak-${{ github.run_id }}-w${{ inputs.wave }}
 
   flex:
     needs: [plan, flex-seed]
@@ -73,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.flex) }}
-    runs-on: runs-on=${{ github.run_id }}/${{ matrix.kind }}/env=demo
+    runs-on: runs-on=${{ github.run_id }}-w${{ inputs.wave }}/${{ matrix.kind }}/env=demo
     timeout-minutes: 30
     steps: &work
       - uses: actions/checkout@v5
@@ -83,7 +78,7 @@ jobs:
           path: |
             blob
             blob.sha
-          key: rc-soak-long-${{ github.run_id }}
+          key: rc371-soak-${{ github.run_id }}-w${{ inputs.wave }}
           fail-on-cache-miss: true
       - name: Work (Linux)
         if: runner.os == 'Linux'
@@ -121,7 +116,7 @@ jobs:
       fail-fast: false
       matrix:
         n: [1, 2, 3]
-    runs-on: runs-on=${{ github.run_id }}-sticky-${{ matrix.n }}/runner=2cpu-linux-${{ matrix.n == 2 && 'arm64' || 'x64' }}/sticky=rc371-soak-${{ matrix.n }}:20gb/env=demo
+    runs-on: runs-on=${{ github.run_id }}-w${{ inputs.wave }}-sticky-${{ matrix.n }}/runner=2cpu-linux-${{ matrix.n == 2 && 'arm64' || 'x64' }}/sticky=rc371-soak-${{ matrix.n }}:20gb/env=demo
     timeout-minutes: 30
     steps:
       - run: |
@@ -132,6 +127,6 @@ jobs:
           if sudo dmesg | grep -E "EXT4-fs \($name\)" | grep -qiE 'recovery|orphan'; then echo "::error::journal recovery on restore"; exit 1; fi
           # Keep the 3 newest 512 MiB files, write one more.
           ls -t *.bin 2>/dev/null | tail -n +4 | xargs -r rm -f
-          head -c 512M /dev/urandom > "$GITHUB_RUN_ID.bin"; sha256sum *.bin > sums
+          head -c 512M /dev/urandom > "$GITHUB_RUN_ID-${{ inputs.wave }}.bin"; sha256sum *.bin > sums
           docker run -d -v "$dir/soak:/w" busybox sh -c 'while :; do date >> /w/log; sleep 0.2; done' >/dev/null
           df -h "$dir"; sleep $((60 + RANDOM % 120))

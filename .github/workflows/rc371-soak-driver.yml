@@ -1,30 +1,128 @@
-name: RC verify v3.7.1 / soak driver
+name: RC verify v3.7.1 / soak
 
-# Starts one soak wave (rc371-soak-long.yml) every N minutes, W times.
-# rc-verify/v371/soak-driver.txt: line 1 waves, line 2 minutes between waves.
+# A multi-hour soak: wave k starts (k-1)*10 minutes after the push. Each wave
+# is 32 Flex jobs (env=demo), 32 Fleet jobs (env=dev-crohr) and 3 sticky disk
+# jobs, lasting 3 to 10 minutes each.
 on:
   push:
     branches-ignore: [master]
-    paths: [rc-verify/v371/soak-driver.txt]
+    paths: [rc-verify/v371/soak.txt]
 
 permissions:
-  actions: write
   contents: read
 
 jobs:
-  drive:
+  w1:
+    uses: ./.github/workflows/rc371-soak-wave.yml
+    with:
+      wave: 1
+  d2:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
-        with:
-          sparse-checkout: rc-verify/v371
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          waves=$(sed -n 1p rc-verify/v371/soak-driver.txt); every=$(sed -n 2p rc-verify/v371/soak-driver.txt)
-          for w in $(seq 1 "$waves"); do
-            gh workflow run rc371-soak-long.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
-            echo "$(date -u +%T) wave $w started"
-            [ "$w" -lt "$waves" ] && sleep $((every * 60))
-          done
+      - run: sleep 600
+  w2:
+    needs: d2
+    uses: ./.github/workflows/rc371-soak-wave.yml
+    with:
+      wave: 2
+  d3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - run: sleep 1200
+  w3:
+    needs: d3
+    uses: ./.github/workflows/rc371-soak-wave.yml
+    with:
+      wave: 3
+  d4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - run: sleep 1800
+  w4:
+    needs: d4
+    uses: ./.github/workflows/rc371-soak-wave.yml
+    with:
+      wave: 4
+  d5:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - run: sleep 2400
+  w5:
+    needs: d5
+    uses: ./.github/workflows/rc371-soak-wave.yml
+    with:
+      wave: 5
+  d6:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - run: sleep 3000
+  w6:
+    needs: d6
+    uses: ./.github/workflows/rc371-soak-wave.yml
+    with:
+      wave: 6
+  d7:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - run: sleep 3600
+  w7:
+    needs: d7
+    uses: ./.github/workflows/rc371-soak-wave.yml
+    with:
+      wave: 7
+  d8:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - run: sleep 4200
+  w8:
+    needs: d8
+    uses: ./.github/workflows/rc371-soak-wave.yml
+    with:
+      wave: 8
+  d9:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - run: sleep 4800
+  w9:
+    needs: d9
+    uses: ./.github/workflows/rc371-soak-wave.yml
+    with:
+      wave: 9
+  d10:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - run: sleep 5400
+  w10:
+    needs: d10
+    uses: ./.github/workflows/rc371-soak-wave.yml
+    with:
+      wave: 10
+  d11:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    steps:
+      - run: sleep 6000
+  w11:
+    needs: d11
+    uses: ./.github/workflows/rc371-soak-wave.yml
+    with:
+      wave: 11
+  d12:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - run: sleep 6600
+  w12:
+    needs: d12
+    uses: ./.github/workflows/rc371-soak-wave.yml
+    with:
+      wave: 12
