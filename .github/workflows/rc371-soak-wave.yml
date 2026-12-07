@@ -126,7 +126,7 @@ jobs:
           if ls *.bin >/dev/null 2>&1; then sha256sum -c sums; fi
           if sudo dmesg | grep -E "EXT4-fs \($name\)" | grep -qiE 'recovery|orphan'; then echo "::error::journal recovery on restore"; exit 1; fi
           # Keep the 3 newest 512 MiB files, write one more.
-          ls -t *.bin 2>/dev/null | tail -n +4 | xargs -r rm -f
+          { ls -t *.bin 2>/dev/null || true; } | tail -n +4 | xargs -r rm -f
           head -c 512M /dev/urandom > "$GITHUB_RUN_ID-${{ inputs.wave }}.bin"; sha256sum *.bin > sums
           docker run -d -v "$dir/soak:/w" busybox sh -c 'while :; do date >> /w/log; sleep 0.2; done' >/dev/null
           df -h "$dir"; sleep $((60 + RANDOM % 120))
