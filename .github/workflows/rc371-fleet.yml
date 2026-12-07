@@ -50,6 +50,9 @@ jobs:
     steps:
       - run: |
           set -euo pipefail
+          # Fleet attaches the disk at job start: wait for the ready file.
+          for _ in $(seq 300); do [ -f "$RUNS_ON_STICKYDISK_READY_FILE" ] && break; sleep 1; done
+          cat "$RUNS_ON_STICKYDISK_TIMINGS_FILE" 2>/dev/null || true
           dir="$RUNS_ON_STICKYDISK_DIR"; dev=$(findmnt -no SOURCE "$dir"); name=$(basename "$(readlink -f "$dev")")
           disc=$(cat "/sys/class/block/$name/queue/discard_max_bytes")
           echo "::notice::fleet sticky dev=$dev discard_max_bytes=$disc"
