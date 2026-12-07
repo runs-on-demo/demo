@@ -1,0 +1,30 @@
+name: RC verify v3.7.1 / spot=only past the Spot quota
+
+# #779: the demo account allows 64 Spot vCPUs of G instances (and 20
+# on-demand). Five g4dn.4xlarge (16 vCPUs each) with spot=only: four fit,
+# the fifth must wait for Spot room instead of launching on-demand.
+on:
+  push:
+    branches-ignore: [master]
+    paths: [rc-verify/v371/spotonly-quota.txt]
+
+permissions:
+  contents: read
+
+jobs:
+  g:
+    name: g4dn spot=only ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5]
+    runs-on: runs-on=${{ github.run_id }}/family=g4dn.4xlarge/image=ubuntu24-full-x64/spot=only/env=demo
+    timeout-minutes: 40
+    steps:
+      - run: |
+          set -euo pipefail
+          tok=$(curl -fsS -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
+          lc=$(curl -fsS -H "X-aws-ec2-metadata-token: $tok" http://169.254.169.254/latest/meta-data/instance-life-cycle)
+          echo "::notice::g4dn spot=only ${{ matrix.n }}: lifecycle=$lc"
+          test "$lc" = spot
+          sleep 240
