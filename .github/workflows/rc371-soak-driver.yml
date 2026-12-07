@@ -1,0 +1,30 @@
+name: RC verify v3.7.1 / soak driver
+
+# Starts one soak wave (rc371-soak-long.yml) every N minutes, W times.
+# rc-verify/v371/soak-driver.txt: line 1 waves, line 2 minutes between waves.
+on:
+  push:
+    branches-ignore: [master]
+    paths: [rc-verify/v371/soak-driver.txt]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  drive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: rc-verify/v371
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          waves=$(sed -n 1p rc-verify/v371/soak-driver.txt); every=$(sed -n 2p rc-verify/v371/soak-driver.txt)
+          for w in $(seq 1 "$waves"); do
+            gh workflow run rc371-soak-long.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+            echo "$(date -u +%T) wave $w started"
+            [ "$w" -lt "$waves" ] && sleep $((every * 60))
+          done

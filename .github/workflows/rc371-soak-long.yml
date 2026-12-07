@@ -11,6 +11,7 @@ on:
     branches-ignore: [master]
     paths:
       - rc-verify/v371/soak-long.txt
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -112,3 +113,25 @@ jobs:
     runs-on: runs-on/fleet=${{ matrix.kind }}/env=${{ needs.plan.outputs.fleet_env }}
     timeout-minutes: 30
     steps: *work
+
+  # Sticky disks restored, rewritten and trimmed by every wave (#783, #780).
+  sticky:
+    name: sticky ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
+    runs-on: runs-on=${{ github.run_id }}-sticky-${{ matrix.n }}/runner=2cpu-linux-${{ matrix.n == 2 && 'arm64' || 'x64' }}/sticky=rc371-soak-${{ matrix.n }}:20gb/env=demo
+    timeout-minutes: 30
+    steps:
+      - run: |
+          set -euo pipefail
+          dir="$RUNS_ON_STICKYDISK_DIR"; dev=$(findmnt -no SOURCE "$dir"); name=$(basename "$(readlink -f "$dev")")
+          sudo mkdir -p "$dir/soak" && sudo chown "$(id -u)" "$dir/soak"; cd "$dir/soak"
+          if ls *.bin >/dev/null 2>&1; then sha256sum -c sums; fi
+          if sudo dmesg | grep -E "EXT4-fs \($name\)" | grep -qiE 'recovery|orphan'; then echo "::error::journal recovery on restore"; exit 1; fi
+          # Keep the 3 newest 512 MiB files, write one more.
+          ls -t *.bin 2>/dev/null | tail -n +4 | xargs -r rm -f
+          head -c 512M /dev/urandom > "$GITHUB_RUN_ID.bin"; sha256sum *.bin > sums
+          docker run -d -v "$dir/soak:/w" busybox sh -c 'while :; do date >> /w/log; sleep 0.2; done' >/dev/null
+          df -h "$dir"; sleep $((60 + RANDOM % 120))
