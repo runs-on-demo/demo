@@ -1,0 +1,60 @@
+name: RC verify v3.7.1 / Fleet changes
+
+# Fleet dev stack (env=dev-crohr): fsync no-op (#773), spot=only (#779),
+# sticky disk TRIM (#783) and the t9g arm64 fleet.
+on:
+  push:
+    branches-ignore: [master]
+    paths: [rc-verify/v371/fleet.txt]
+
+permissions:
+  contents: read
+
+jobs:
+  fsync:
+    name: fsync ${{ matrix.fleet }}
+    strategy:
+      fail-fast: false
+      matrix:
+        fleet: [baseline, arm64]
+    runs-on: runs-on/fleet=${{ matrix.fleet }}/env=dev-crohr
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          set -euo pipefail
+          tok=$(curl -fsS -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
+          echo "::notice::fleet ${{ matrix.fleet }} type=$(curl -fsS -H "X-aws-ec2-metadata-token: $tok" http://169.254.169.254/latest/meta-data/instance-type)"
+          python3 rc-verify/v371/tools/fsync.py noop "$HOME/fsync-probe"
+
+  spot-only:
+    name: spot=only fleet ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    runs-on: runs-on/fleet=spot-only/env=dev-crohr
+    timeout-minutes: 20
+    steps:
+      - run: |
+          set -euo pipefail
+          tok=$(curl -fsS -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
+          lc=$(curl -fsS -H "X-aws-ec2-metadata-token: $tok" http://169.254.169.254/latest/meta-data/instance-life-cycle)
+          echo "::notice::spot=only fleet: lifecycle=$lc type=$(curl -fsS -H "X-aws-ec2-metadata-token: $tok" http://169.254.169.254/latest/meta-data/instance-type)"
+          test "$lc" = spot
+
+  sticky:
+    name: sticky trim fleet
+    runs-on: runs-on/fleet=sticky-restore/env=dev-crohr
+    timeout-minutes: 20
+    steps:
+      - run: |
+          set -euo pipefail
+          dir="$RUNS_ON_STICKYDISK_DIR"; dev=$(findmnt -no SOURCE "$dir"); name=$(basename "$(readlink -f "$dev")")
+          disc=$(cat "/sys/class/block/$name/queue/discard_max_bytes")
+          echo "::notice::fleet sticky dev=$dev discard_max_bytes=$disc"
+          test "$disc" -gt 0
+          sudo dmesg | grep -E "EXT4-fs \($name\)" || true
+          sudo mkdir -p "$dir/rc371" && sudo chown "$(id -u)" "$dir/rc371"
+          head -c 1G /dev/urandom > "$dir/rc371/garbage"; sync -f "$dir/rc371/garbage"; rm "$dir/rc371/garbage"
+          date > "$dir/rc371/marker"

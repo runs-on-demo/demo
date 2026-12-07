@@ -1,0 +1,25 @@
+name: RC verify v3.7.1 / trickle during an upgrade
+
+# A sandbox loop pushes rc-verify/v371/trickle.txt every ~20 s while the
+# demo stack updates: each push queues 4 short Flex jobs. With #797 the old
+# flexd keeps reading the webhook queue until the new one is healthy, so no
+# job should wait longer than a normal cold start.
+on:
+  push:
+    branches-ignore: [master]
+    paths: [rc-verify/v371/trickle.txt]
+
+permissions:
+  contents: read
+
+jobs:
+  t:
+    name: t ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    runs-on: runs-on=${{ github.run_id }}/runner=1cpu-linux-x64/env=demo
+    timeout-minutes: 30
+    steps:
+      - run: echo "runner=$RUNNER_NAME version=${RUNS_ON_VERSION:-?}"; sleep 10

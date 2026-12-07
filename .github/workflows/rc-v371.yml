@@ -1,0 +1,163 @@
+name: RC verify / v3.7.1 changes
+
+# Targeted end-to-end checks of what v3.7.1 changes, on the env=demo Flex stack.
+on:
+  push:
+    branches-ignore: [master]
+    paths:
+      - rc-verify/v371/v371.txt
+
+permissions:
+  contents: read
+
+jobs:
+  # #773: fsync, fdatasync and sync_file_range return at once on Linux runners,
+  # on every built-in Linux image; extras=real-fsync keeps them real.
+  fsync:
+    name: fsync ${{ matrix.name }} (${{ matrix.expect }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x64, label: runner=2cpu-linux-x64, expect: noop }
+          - { name: arm64, label: runner=2cpu-linux-arm64, expect: noop }
+          - { name: ubuntu22-full-x64, label: runner=2cpu-linux-x64/image=ubuntu22-full-x64, expect: noop }
+          - { name: ubuntu22-full-arm64, label: runner=2cpu-linux-arm64/image=ubuntu22-full-arm64, expect: noop }
+          - { name: ubuntu26-full-x64, label: runner=2cpu-linux-x64/image=ubuntu26-full-x64, expect: noop }
+          - { name: ubuntu26-full-arm64, label: runner=2cpu-linux-arm64/image=ubuntu26-full-arm64, expect: noop }
+          - { name: ubuntu24-minimal-x64, label: runner=2cpu-linux-x64/image=ubuntu24-minimal-x64, expect: noop }
+          - { name: ubuntu26-minimal-arm64, label: runner=2cpu-linux-arm64/image=ubuntu26-minimal-arm64, expect: noop }
+          - { name: x64 extras=real-fsync, label: runner=2cpu-linux-x64/extras=real-fsync, expect: real }
+          - { name: arm64 extras=real-fsync, label: runner=2cpu-linux-arm64/extras=real-fsync, expect: real }
+          - { name: x64 extras=tmpfs, label: runner=2cpu-linux-x64/extras=tmpfs, expect: noop }
+    runs-on: runs-on=${{ github.run_id }}-fsync-${{ strategy.job-index }}/${{ matrix.label }}/env=demo
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Host fsync
+        run: |
+          set -euo pipefail
+          . /etc/os-release; echo "$PRETTY_NAME $(uname -r) $(uname -m) instance=${RUNS_ON_INSTANCE_TYPE:-?}"
+          command -v python3 >/dev/null || { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-minimal >/dev/null; }
+          python3 rc-verify/v371/tools/fsync.py ${{ matrix.expect }} "$HOME/fsync-probe"
+      - name: fsync inside a container
+        if: matrix.name == 'x64' || matrix.name == 'arm64' || contains(matrix.name, 'real-fsync')
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/rc-verify/v371/tools:/t:ro" -v "$HOME:/w" python:3.13-slim python /t/fsync.py ${{ matrix.expect }} /w/fsync-probe-container
+      - name: sync(2), syncfs and O_DSYNC stay real
+        if: matrix.expect == 'noop' && !contains(matrix.name, 'tmpfs')
+        run: |
+          set -euo pipefail
+          # O_DSYNC writes are not overridden: 500 of them must still take time.
+          start=$(date +%s%N); dd if=/dev/zero of="$HOME/dsync-probe" bs=4k count=500 oflag=dsync status=none; ms=$(( ($(date +%s%N) - start) / 1000000 ))
+          echo "500 O_DSYNC writes: ${ms} ms"; rm -f "$HOME/dsync-probe"
+          test "$ms" -gt 100
+
+  # #783 + #780: a sticky disk asks for TRIM (Nitro, Linux), discards the free
+  # space before its snapshot, and is released from every mount namespace, so
+  # a writer container that bind-mounts it does not leave a live filesystem
+  # in the snapshot. m4 (Xen) never asks for TRIM: same writes, kept blocks.
+  sticky-seed:
+    name: sticky seed ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x64, label: runner=2cpu-linux-x64, trim: "true" }
+          - { name: arm64, label: runner=2cpu-linux-arm64, trim: "true" }
+          - { name: m4-xen, label: family=m4.large/image=ubuntu24-full-x64, trim: "false" }
+    runs-on: runs-on=${{ github.run_id }}-sticky1-${{ strategy.job-index }}/${{ matrix.label }}/sticky=rc371-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}:20gb/env=demo
+    timeout-minutes: 20
+    steps:
+      - name: Volume reports TRIM only on Nitro
+        run: |
+          set -euo pipefail
+          dir="$RUNS_ON_STICKYDISK_DIR"; dev=$(findmnt -no SOURCE "$dir"); name=$(basename "$(readlink -f "$dev")")
+          disc=$(cat "/sys/class/block/$name/queue/discard_max_bytes")
+          echo "instance=${RUNS_ON_INSTANCE_TYPE:-?} dir=$dir dev=$dev discard_max_bytes=$disc"
+          if [ "${{ matrix.trim }}" = true ]; then test "$disc" -gt 0; else test "$disc" -eq 0; fi
+      - name: Write and delete 3 GiB, then leave 256 MiB unflushed
+        run: |
+          set -euo pipefail
+          dir="$RUNS_ON_STICKYDISK_DIR"
+          sudo mkdir -p "$dir/data" "$dir/w" && sudo chown -R "$(id -u):$(id -g)" "$dir/data" "$dir/w"
+          head -c 3G /dev/urandom > "$dir/data/garbage"; sync -f "$dir/data/garbage"; rm "$dir/data/garbage"
+          head -c 256M /dev/urandom > "$dir/data/blob"; (cd "$dir/data" && sha256sum blob > blob.sha)
+          grep -E 'Dirty' /proc/meminfo
+          df -h "$dir"
+      - name: Leave a writer container holding the disk
+        if: matrix.trim == 'true'
+        run: |
+          set -euo pipefail
+          docker run -d --name sticky-writer -v "$RUNS_ON_STICKYDISK_DIR/w:/w" busybox sh -c 'while :; do date >> /w/log; sleep 0.1; done'
+          sleep 3; wc -l "$RUNS_ON_STICKYDISK_DIR/w/log"
+
+  # Only completed snapshots are restorable.
+  sticky-wait:
+    needs: sticky-seed
+    runs-on: ubuntu-latest
+    steps:
+      - run: sleep 360
+
+  sticky-reuse:
+    name: sticky reuse ${{ matrix.name }}
+    needs: sticky-wait
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x64, label: runner=2cpu-linux-x64, trim: "true" }
+          - { name: arm64, label: runner=2cpu-linux-arm64, trim: "true" }
+          - { name: m4-xen, label: family=m4.large/image=ubuntu24-full-x64, trim: "false" }
+    runs-on: runs-on=${{ github.run_id }}-sticky2-${{ strategy.job-index }}/${{ matrix.label }}/sticky=rc371-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}:20gb/env=demo
+    timeout-minutes: 20
+    steps:
+      - name: Unflushed data survived, no journal recovery
+        run: |
+          set -euo pipefail
+          dir="$RUNS_ON_STICKYDISK_DIR"; dev=$(findmnt -no SOURCE "$dir"); name=$(basename "$(readlink -f "$dev")")
+          echo "instance=${RUNS_ON_INSTANCE_TYPE:-?} dev=$dev"
+          (cd "$dir/data" && sha256sum -c blob.sha)
+          if [ "${{ matrix.trim }}" = true ]; then test -s "$dir/w/log"; wc -l "$dir/w/log"; fi
+          sudo dmesg | grep -E "EXT4-fs \($name\)" || true
+          if sudo dmesg | grep -E "EXT4-fs \($name\)" | grep -qiE 'recovery|orphan'; then
+            echo "::error::the restored filesystem needed journal recovery: the snapshot held a live filesystem"
+            exit 1
+          fi
+          df -h "$dir"
+
+  # #778: t9g joins t4g in the 1cpu and 2cpu arm64 default runners.
+  t9g:
+    name: t9g ${{ matrix.runner }} ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1cpu-linux-arm64, 2cpu-linux-arm64]
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: runs-on=${{ github.run_id }}-t9g/runner=${{ matrix.runner }}/env=demo
+    timeout-minutes: 15
+    steps:
+      - run: |
+          set -euo pipefail
+          tok=$(curl -fsS -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
+          md() { curl -fsS -H "X-aws-ec2-metadata-token: $tok" "http://169.254.169.254/latest/meta-data/$1"; }
+          echo "::notice::${{ matrix.runner }} type=$(md instance-type) lifecycle=$(md instance-life-cycle) az=$(md placement/availability-zone) cpus=$(nproc) mem=$(free -m | awk '/Mem:/{print $2}')MiB"
+          sleep 20
+
+  # #779: spot=only runs on Spot.
+  spot-only:
+    name: spot=only ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [2cpu-linux-x64, 2cpu-linux-arm64]
+    runs-on: runs-on=${{ github.run_id }}-spotonly-${{ strategy.job-index }}/runner=${{ matrix.runner }}/spot=only/env=demo
+    timeout-minutes: 15
+    steps:
+      - run: |
+          set -euo pipefail
+          tok=$(curl -fsS -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
+          lc=$(curl -fsS -H "X-aws-ec2-metadata-token: $tok" http://169.254.169.254/latest/meta-data/instance-life-cycle)
+          echo "::notice::spot=only ${{ matrix.runner }}: lifecycle=$lc type=${RUNS_ON_INSTANCE_TYPE:-?}"
+          test "$lc" = spot
