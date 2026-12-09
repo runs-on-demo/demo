@@ -1,0 +1,25 @@
+name: RC verify v3.8.0 / trickle during an upgrade
+
+# A sandbox loop pushes rc-verify/v380/trickle.txt every ~20 s while the
+# demo stack updates from v3.7.1 to the v3.8.0 RC: each push queues 4 short
+# Flex jobs. The labels carry the run ID, so both versions accept them; no
+# job should wait longer than a normal cold start.
+on:
+  push:
+    branches-ignore: [master]
+    paths: [rc-verify/v380/trickle.txt]
+
+permissions:
+  contents: read
+
+jobs:
+  t:
+    name: t ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    runs-on: runs-on=${{ github.run_id }}/runner=1cpu-linux-x64/env=demo
+    timeout-minutes: 30
+    steps:
+      - run: echo "runner=$RUNNER_NAME version=${RUNS_ON_VERSION:-?}"; sleep 10
